@@ -6,6 +6,12 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+  errors:
+    # Flutter 3.50 deprecates package:flutter/material.dart in favour of
+    # package:material_ui. Migrating the whole app to material_ui is a
+    # separate task; until then this info-level deprecation must not fail
+    # CI (`flutter analyze` treats infos as fatal by default).
+    deprecated_member_use: ignore
 include: package:flutter_lints/flutter.yaml
 
 linter:

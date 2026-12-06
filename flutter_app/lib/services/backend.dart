@@ -119,16 +119,16 @@ class FfiBackend implements InkflowBackend {
 /// CLI contract (Rust core):
 ///   inkflow hardware --json
 ///   inkflow handwrite --text ... --style lined|grid|plain
-///           --pen blue|black --out <path>
-///   inkflow pdf-split --input <pdf> --pages 14..18 --out <pdf>
-///   inkflow pdf-merge --inputs <a,b> --out <pdf>
-///   inkflow pdf-compress --input <pdf> --out <pdf>
-///   inkflow scan --input <img> --out <img>
-///   inkflow docx --title ... --author ... --sections "H:body;H:body" --out <docx>
-///   inkflow pptx --title ... --slides "T|body;T|body" --out <pptx>
-///   inkflow agent --mode verbatim|grounded --pages-text <file> --prompt ...
+///           --pen blue|black --out `<path>`
+///   inkflow pdf-split --input `<pdf>` --pages 14..18 --out `<pdf>`
+///   inkflow pdf-merge --inputs `<a,b>` --out `<pdf>`
+///   inkflow pdf-compress --input `<pdf>` --out `<pdf>`
+///   inkflow scan --input `<img>` --out `<img>`
+///   inkflow docx --title ... --author ... --sections "H:body;H:body" --out `<docx>`
+///   inkflow pptx --title ... --slides "T|body;T|body" --out `<pptx>`
+///   inkflow agent --mode verbatim|grounded --pages-text `<file>` --prompt ...
 ///           --backend local|cloud --local-url http://127.0.0.1:8080
-///   inkflow quiz --text <text-file> --count 5 --out <json>
+///   inkflow quiz --text `<text-file>` --count 5 --out `<json>`
 class CliBackend implements InkflowBackend {
   CliBackend({this.executable = 'inkflow'});
 

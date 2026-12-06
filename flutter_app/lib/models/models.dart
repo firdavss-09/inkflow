@@ -1,5 +1,6 @@
 /// Domain models for Inkflow. Pure Dart — no Flutter dependency, so the
 /// tier/lock logic is unit-testable without pumping widgets.
+library;
 
 /// Device capability tier, decided by the Rust hardware profiler
 /// (`inkflow hardware --json`) from total RAM.

@@ -48,6 +48,9 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          # Pinned: CI must use the exact Flutter version verified locally,
+          # so a new stable release cannot silently change lint severities.
+          flutter-version: '3.50.2'
       - name: Install dependencies
         working-directory: flutter_app
         run: flutter pub get
