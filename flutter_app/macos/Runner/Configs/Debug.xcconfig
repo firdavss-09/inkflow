@@ -1,0 +1,3 @@
+#include "../Flutter/Debug.xcconfig"
+#include "Warnings.xcconfig"
+#include "AppInfo.xcconfig"

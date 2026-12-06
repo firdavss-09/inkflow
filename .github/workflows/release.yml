@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  rust-tests:
+    name: Rust tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 repo)
+        # GitHub created this repo with SHA-256 object format, but
+        # actions/checkout@v4 initialises a SHA-1 repo and then cannot fetch
+        # SHA-256 objects. A plain `git clone` auto-detects the remote's
+        # object format, so clone manually instead of using the checkout action.
+        run: |
+          git clone "https://github.com/${{ github.repository }}.git" .
+          git checkout "${{ github.sha }}" || git checkout "${{ github.ref_name }}"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: Rust tests
+        working-directory: rust
+        run: cargo test --all-targets
+
+  android-apk:
+    name: Android APK
+    needs: rust-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 repo)
+        # GitHub created this repo with SHA-256 object format, but
+        # actions/checkout@v4 initialises a SHA-1 repo and then cannot fetch
+        # SHA-256 objects. A plain `git clone` auto-detects the remote's
+        # object format, so clone manually instead of using the checkout action.
+        run: |
+          git clone "https://github.com/${{ github.repository }}.git" .
+          git checkout "${{ github.sha }}" || git checkout "${{ github.ref_name }}"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Install dependencies
+        working-directory: flutter_app
+        run: flutter pub get
+      - name: Analyze
+        working-directory: flutter_app
+        run: flutter analyze
+      - name: Tests
+        working-directory: flutter_app
+        run: flutter test
+      - name: Build APK
+        working-directory: flutter_app
+        run: flutter build apk --release
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkflow-apk
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+      - name: Attach APK to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: flutter_app/build/app/outputs/flutter-apk/app-release.apk
