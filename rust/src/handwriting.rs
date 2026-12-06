@@ -1,23 +1,39 @@
-//! 99%-realistic handwriting renderer + personal font cloning.
+//! International handwriting renderer (v0.2.0) + personal font cloning.
 //!
-//! Pure Rust: `ab_glyph` vector glyphs drawn with `tiny-skia`, with
-//! per-letter slant jitter, baseline wave, ink-pressure variation, natural
-//! word spacing, and a light/shadow gradient like a phone photo of paper on
-//! a desk. Personal font cloning renders from the user's own glyph crops
-//! when a `--font-sample` directory is provided.
+//! Pure Rust: `ab_glyph` vector glyphs drawn with `tiny-skia`, shaped by
+//! `rustybuzz` (HarfBuzz) so Arabic joins and flows right-to-left,
+//! Devanagari forms conjuncts, and every script gets its correct glyphs.
+//!
+//! - **10 handwriting styles** (all SIL OFL, embedded with `include_bytes!`):
+//!   1 Caveat, 2 Kalam, 3 Bad Script, 4 Marck Script, 5 Neucha, 6 Pangolin,
+//!   7 Patrick Hand, 8 Handlee, 9 Bellota, 10 Shantell Sans. Style 0 =
+//!   Random (seeded, so the same seed always picks the same style).
+//! - **Automatic font fallback per script:** a style font that lacks a
+//!   script hands those glyphs to the script's own handwriting face —
+//!   Cyrillic -> Caveat, Arabic/Persian (RTL) -> Marhey, Devanagari ->
+//!   Kalam, Korean -> Nanum Pen Script, Japanese -> Yomogi. A Latin-only
+//!   style (Patrick Hand, Handlee) still renders Russian or Kazakh text
+//!   correctly, just in the fallback face for those runs.
+//! - **Papers:** `Lined` (every ruled line gets text, baseline touches the
+//!   line), `MathGrid` (real 5x5 mm light-blue grid, red margin line on
+//!   the right, text on every second grid line), `Print` (blank paper).
+//! - **Real desk effect:** micro-tilt 0.5-1.2 deg, drop shadow, light
+//!   paper texture, phone-photo light gradient. `--clean-white` turns it
+//!   all off (pure white page, ink only) for printing on real notebook
+//!   paper.
 //!
 //! Honest warning (printed on every generation AND embedded in the PNG
 //! tEXt metadata): a printed or photocopied notebook image is immediately
 //! recognizable because of the paper shading.
 
 use anyhow::{anyhow, Context, Result};
-use ab_glyph::{Font, FontArc, Glyph, Point, PxScale};
+use ab_glyph::{Font, FontArc, Glyph, GlyphId, Point, PxScale};
 use rand::{Rng, SeedableRng};
 use rand::rngs::StdRng;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tiny_skia::{
-    Color, GradientStop, LinearGradient, Paint, Pixmap, PixmapPaint, Rect,
+    Color, GradientStop, LinearGradient, Paint, Pixmap, PixmapPaint, RadialGradient, Rect,
     SpreadMode, Transform,
 };
 
@@ -25,10 +41,10 @@ use tiny_skia::{
 pub const HANDWRITING_WARNING: &str = "Diqqat! Bu tasvir faqat raqamli yuborish (Telegram/LMS) uchun. Printerdan chiqarsangiz yoki kserokopiya qilsangiz, qog\u{2018}oz soyasi sababli darrov bilinib qoladi.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NotebookStyle {
+pub enum PaperType {
     Lined,
-    Grid,
-    Plain,
+    MathGrid,
+    Print,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,100 +68,133 @@ const MARGIN_LEFT: f32 = 110.0;
 const MARGIN_RIGHT: f32 = 80.0;
 const MARGIN_TOP: f32 = 130.0;
 const MARGIN_BOTTOM: f32 = 110.0;
+/// Lined / Print line pitch: one text row per ruled line, no skipped rows.
 const LINE_PITCH: f32 = 96.0;
+/// A4 at 150 DPI: 1 mm = 150/25.4 px. Math grid cells are exactly 5x5 mm.
+const MM_PX: f32 = 150.0 / 25.4;
+const GRID_STEP: f32 = 5.0 * MM_PX;
+const GRID_ORIGIN: f32 = 40.0;
+/// Math grid: text sits on every second grid line (one row = 2 cells).
+const MATH_LINE_PITCH: f32 = 2.0 * GRID_STEP;
+/// Space between words, in px.
+const SPACE_ADVANCE: f32 = FONT_SIZE * 0.34;
 
-/// Candidate system fonts, in preference order. A handwriting-style font
-/// wins when one is installed; otherwise DejaVu Sans / Liberation Sans.
-fn font_candidates() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var("INKFLOW_FONT") {
-        out.push(PathBuf::from(p));
-    }
-    // Prefer handwriting-style fonts when installed.
-    for dir in ["/usr/share/fonts", "/usr/local/share/fonts"] {
-        collect_ttf(Path::new(dir), &mut out);
-    }
-    let mut preferred: Vec<PathBuf> = Vec::new();
-    let mut rest: Vec<PathBuf> = Vec::new();
-    // Prefer handwriting-style fonts when installed. NOTE: match on full
-    // family names only — a bare "script" substring also matches
-    // "Inscriptional" (Noto ancient-script fonts), whose Latin glyphs are
-    // just .notdef tofu boxes.
-    for p in out {
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if name.contains("handwriting")
-            || name.contains("caveat")
-            || name.contains("kalam")
-            || name.contains("comic")
-            || name.contains("chancery")
-            || name.contains("cursive")
-            || name.contains("patrick-hand")
-            || name.contains("shadows-into-light")
-            || name.contains("gochi-hand")
-            || name.contains("dancing-script")
-            || name.contains("nanum-pen")
-            || name.contains("sriracha")
-        {
-            preferred.push(p);
-        } else {
-            rest.push(p);
-        }
-    }
-    // DejaVu Sans / Liberation Sans first among the rest.
-    rest.sort_by_key(|p| {
-        let n = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if n.contains("dejavusans") && !n.contains("bold") && !n.contains("mono") {
-            0
-        } else if n.contains("liberationsans-regular") {
-            1
-        } else if n.contains("notosans-regular") {
-            2
-        } else {
-            3
-        }
-    });
-    preferred.extend(rest);
-    preferred
+// ---------------------------------------------------------------------------
+// Style registry — 10 handwriting faces, all SIL OFL from Google Fonts.
+// ---------------------------------------------------------------------------
+
+/// Which handwriting style to render with. `Random` picks 1..=10 from the
+/// seed, so the same seed always picks the same style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleChoice {
+    Style(u8),
+    Random,
 }
 
-fn collect_ttf(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_ttf(&path, out);
-        } else if path.extension().map(|e| e == "ttf" || e == "otf").unwrap_or(false) {
-            out.push(path);
+impl StyleChoice {
+    pub fn resolve(&self, seed: u64) -> u8 {
+        match self {
+            StyleChoice::Style(n) => (*n).clamp(1, 10),
+            StyleChoice::Random => (seed % 10) as u8 + 1,
         }
     }
 }
 
-/// Handwriting font embedded in the binary (SIL OFL 1.1 — see
-/// `assets/fonts/OFL.txt`): Caveat, a real cursive handwriting face from
-/// Google Fonts. Embedded with `include_bytes!` so handwriting output is
-/// cursive on any device with no system-font dependency. The file is the
-/// variable font (`Caveat[wght].ttf`); `ab_glyph` renders its default
-/// (Regular 400) instance.
-const EMBEDDED_FONT_BYTES: &[u8] = include_bytes!("../assets/fonts/Caveat-Regular.ttf");
+pub struct StyleDef {
+    pub id: u8,
+    pub name: &'static str,
+    pub file: &'static str,
+    pub bytes: &'static [u8],
+}
 
-/// Parse font bytes and apply the Latin-glyph guard: 'A' must map to a
-/// real outlined glyph, not .notdef. This guards against fonts without
-/// Latin glyphs (e.g. ancient scripts — a bare "script" substring also
-/// matched "Inscriptional" Noto fonts whose Latin glyphs are just .notdef
-/// tofu boxes) and against a variable font with no usable default instance.
+pub const STYLES: [StyleDef; 10] = [
+    StyleDef { id: 1, name: "Caveat", file: "Caveat-Regular.ttf", bytes: include_bytes!("../assets/fonts/Caveat-Regular.ttf") },
+    StyleDef { id: 2, name: "Kalam", file: "Kalam-Regular.ttf", bytes: include_bytes!("../assets/fonts/Kalam-Regular.ttf") },
+    StyleDef { id: 3, name: "Bad Script", file: "BadScript-Regular.ttf", bytes: include_bytes!("../assets/fonts/BadScript-Regular.ttf") },
+    StyleDef { id: 4, name: "Marck Script", file: "MarckScript-Regular.ttf", bytes: include_bytes!("../assets/fonts/MarckScript-Regular.ttf") },
+    StyleDef { id: 5, name: "Neucha", file: "Neucha.ttf", bytes: include_bytes!("../assets/fonts/Neucha.ttf") },
+    StyleDef { id: 6, name: "Pangolin", file: "Pangolin-Regular.ttf", bytes: include_bytes!("../assets/fonts/Pangolin-Regular.ttf") },
+    StyleDef { id: 7, name: "Patrick Hand", file: "PatrickHand-Regular.ttf", bytes: include_bytes!("../assets/fonts/PatrickHand-Regular.ttf") },
+    StyleDef { id: 8, name: "Handlee", file: "Handlee-Regular.ttf", bytes: include_bytes!("../assets/fonts/Handlee-Regular.ttf") },
+    StyleDef { id: 9, name: "Bellota", file: "Bellota-Regular.ttf", bytes: include_bytes!("../assets/fonts/Bellota-Regular.ttf") },
+    StyleDef { id: 10, name: "Shantell Sans", file: "ShantellSans[BNCE,INFM,SPAC,wght].ttf", bytes: include_bytes!("../assets/fonts/ShantellSans[BNCE,INFM,SPAC,wght].ttf") },
+];
+
+pub fn style_def(id: u8) -> &'static StyleDef {
+    &STYLES[(id.clamp(1, 10) - 1) as usize]
+}
+
+/// Script fallback faces (SIL OFL, embedded). Used when the chosen style
+/// font has no glyph for a character of that script.
+const FALLBACK_ARABIC: &[u8] = include_bytes!("../assets/fonts/Marhey[wght].ttf");
+const FALLBACK_HANGUL: &[u8] = include_bytes!("../assets/fonts/NanumPenScript-Regular.ttf");
+const FALLBACK_JAPANESE: &[u8] = include_bytes!("../assets/fonts/Yomogi-Regular.ttf");
+
+// ---------------------------------------------------------------------------
+// Scripts
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Script {
+    Latin,
+    Cyrillic,
+    Arabic,
+    Devanagari,
+    Hangul,
+    Hiragana,
+    Katakana,
+    Han,
+}
+
+pub fn script_of(ch: char) -> Script {
+    let cp = ch as u32;
+    match cp {
+        0x0400..=0x04FF | 0x0500..=0x052F => Script::Cyrillic,
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF
+        | 0xFE70..=0xFEFF => Script::Arabic,
+        0x0900..=0x097F => Script::Devanagari,
+        0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F => Script::Hangul,
+        0x3040..=0x309F => Script::Hiragana,
+        0x30A0..=0x30FF => Script::Katakana,
+        0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF => Script::Han,
+        _ => Script::Latin,
+    }
+}
+
+fn rb_script(script: Script) -> rustybuzz::Script {
+    match script {
+        Script::Latin => rustybuzz::script::LATIN,
+        Script::Cyrillic => rustybuzz::script::CYRILLIC,
+        Script::Arabic => rustybuzz::script::ARABIC,
+        Script::Devanagari => rustybuzz::script::DEVANAGARI,
+        Script::Hangul => rustybuzz::script::HANGUL,
+        Script::Hiragana => rustybuzz::script::HIRAGANA,
+        Script::Katakana => rustybuzz::script::KATAKANA,
+        Script::Han => rustybuzz::script::HAN,
+    }
+}
+
+fn is_rtl(script: Script) -> bool {
+    script == Script::Arabic
+}
+
+// ---------------------------------------------------------------------------
+// Loaded fonts (ab_glyph for drawing + rustybuzz Face for shaping)
+// ---------------------------------------------------------------------------
+
+pub struct LoadedFont {
+    pub ab: FontArc,
+    pub rb: rustybuzz::Face<'static>,
+}
+
+/// Parse font bytes and apply the glyph guard: 'A' must map to a real
+/// outlined glyph, not .notdef. This guards against fonts without Latin
+/// glyphs and against a variable font with no usable default instance.
 fn font_from_bytes(bytes: Vec<u8>) -> Option<FontArc> {
     let font = FontArc::try_from_vec(bytes).ok()?;
     let a = font.glyph_id('A');
-    let missing = font.glyph_id('\0');
-    if a == missing {
+    // Glyph 0 is .notdef by definition.
+    if a == GlyphId(0) {
         return None;
     }
     let glyph = Glyph {
@@ -161,28 +210,454 @@ fn font_from_bytes(bytes: Vec<u8>) -> Option<FontArc> {
     }
 }
 
-/// The embedded handwriting font, when it parses and passes the guard.
-pub fn embedded_font() -> Option<FontArc> {
-    font_from_bytes(EMBEDDED_FONT_BYTES.to_vec())
+impl LoadedFont {
+    fn from_bytes(bytes: &'static [u8]) -> Option<Self> {
+        let ab = font_from_bytes(bytes.to_vec())?;
+        let rb = rustybuzz::Face::from_slice(bytes, 0)?;
+        Some(Self { ab, rb })
+    }
 }
 
-pub fn load_system_font() -> Result<FontArc> {
-    // 1. Embedded Caveat first: cursive on any device, no system dependency.
-    if let Some(font) = embedded_font() {
-        return Ok(font);
+fn font_has_glyph(font: &FontArc, ch: char) -> bool {
+    if ch == ' ' {
+        return true;
     }
-    // 2. INKFLOW_FONT override / installed system fonts (DejaVu Sans,
-    // Liberation Sans, or an installed handwriting face).
-    for candidate in font_candidates() {
-        if let Ok(bytes) = std::fs::read(&candidate) {
-            if let Some(font) = font_from_bytes(bytes) {
-                return Ok(font);
-            }
+    // Glyph 0 is .notdef by definition. (Do NOT compare against
+    // glyph_id('\0'): some fonts map U+0000 to a real glyph id, e.g. 1.)
+    font.glyph_id(ch) != GlyphId(0)
+}
+
+/// Which embedded font a glyph comes from. `Style` is the chosen style;
+/// the others are the per-script fallbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum FontId {
+    Style,
+    Cyrillic,
+    Arabic,
+    Devanagari,
+    Hangul,
+    Japanese,
+}
+
+pub struct FontSet {
+    pub style: LoadedFont,
+    cyrillic: Option<LoadedFont>,
+    arabic: Option<LoadedFont>,
+    devanagari: Option<LoadedFont>,
+    hangul: Option<LoadedFont>,
+    japanese: Option<LoadedFont>,
+}
+
+impl FontSet {
+    fn font(&self, id: FontId) -> &LoadedFont {
+        match id {
+            FontId::Style => &self.style,
+            FontId::Cyrillic => self.cyrillic.as_ref().unwrap_or(&self.style),
+            FontId::Arabic => self.arabic.as_ref().unwrap_or(&self.style),
+            FontId::Devanagari => self.devanagari.as_ref().unwrap_or(&self.style),
+            FontId::Hangul => self.hangul.as_ref().unwrap_or(&self.style),
+            FontId::Japanese => self.japanese.as_ref().unwrap_or(&self.style),
         }
     }
-    Err(anyhow!(
-        "no usable font found: embedded Caveat failed to load and no usable system font found under /usr/share/fonts (looked for DejaVu Sans / Liberation Sans). Set INKFLOW_FONT to a .ttf path."
-    ))
+
+    /// The font that actually has a glyph for `ch`: the style font when it
+    /// covers the character, otherwise the script's fallback face.
+    fn resolve(&self, ch: char) -> FontId {
+        if font_has_glyph(&self.style.ab, ch) {
+            return FontId::Style;
+        }
+        match script_of(ch) {
+            Script::Cyrillic => FontId::Cyrillic,
+            Script::Arabic => FontId::Arabic,
+            Script::Devanagari => FontId::Devanagari,
+            Script::Hangul => FontId::Hangul,
+            Script::Hiragana | Script::Katakana | Script::Han => FontId::Japanese,
+            // Latin punctuation the style font lacks (e.g. U+2018/2019
+            // quotes) comes from Caveat, which covers full Latin.
+            Script::Latin => FontId::Cyrillic,
+        }
+    }
+}
+
+/// Load the style font plus every script fallback the text actually needs.
+/// `INKFLOW_FONT` overrides the style font with a .ttf from disk.
+fn load_font_set(style_id: u8, text: &str) -> Result<FontSet> {
+    let style = if let Ok(p) = std::env::var("INKFLOW_FONT") {
+        let bytes = std::fs::read(&p)
+            .with_context(|| format!("cannot read INKFLOW_FONT {}", p))?;
+        let leaked: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        LoadedFont::from_bytes(leaked)
+            .ok_or_else(|| anyhow!("INKFLOW_FONT {} is not a usable font", p))?
+    } else {
+        let def = style_def(style_id);
+        LoadedFont::from_bytes(def.bytes).ok_or_else(|| {
+            anyhow!("embedded style {} ({}) failed to parse", def.id, def.name)
+        })?
+    };
+    let mut set = FontSet {
+        style,
+        cyrillic: None,
+        arabic: None,
+        devanagari: None,
+        hangul: None,
+        japanese: None,
+    };
+    // A fallback face is loaded only when the text contains a character of
+    // that script which the style font does not cover.
+    let mut need_cyrillic = false;
+    let mut need_arabic = false;
+    let mut need_devanagari = false;
+    let mut need_hangul = false;
+    let mut need_japanese = false;
+    for ch in text.chars() {
+        if font_has_glyph(&set.style.ab, ch) {
+            continue;
+        }
+        match script_of(ch) {
+            Script::Cyrillic => need_cyrillic = true,
+            Script::Arabic => need_arabic = true,
+            Script::Devanagari => need_devanagari = true,
+            Script::Hangul => need_hangul = true,
+            Script::Hiragana | Script::Katakana | Script::Han => need_japanese = true,
+            Script::Latin => need_cyrillic = true, // Caveat covers Latin
+        }
+    }
+    // Caveat (style 1) is the Cyrillic + Latin fallback face.
+    if need_cyrillic {
+        set.cyrillic = LoadedFont::from_bytes(STYLES[0].bytes);
+    }
+    if need_arabic {
+        set.arabic = LoadedFont::from_bytes(FALLBACK_ARABIC);
+    }
+    if need_devanagari {
+        set.devanagari = LoadedFont::from_bytes(STYLES[1].bytes); // Kalam
+    }
+    if need_hangul {
+        set.hangul = LoadedFont::from_bytes(FALLBACK_HANGUL);
+    }
+    if need_japanese {
+        set.japanese = LoadedFont::from_bytes(FALLBACK_JAPANESE);
+    }
+    Ok(set)
+}
+
+// ---------------------------------------------------------------------------
+// Shaping (rustybuzz)
+// ---------------------------------------------------------------------------
+
+/// One shaped glyph: advances/offsets in px, `ch` is the source character
+/// (first char of the cluster — used for the personal-font-sample path).
+struct ShapedGlyph {
+    font_id: FontId,
+    glyph_id: u16,
+    ch: char,
+    x_advance: f32,
+    x_offset: f32,
+    y_offset: f32,
+}
+
+struct ShapedRun {
+    font_id: FontId,
+    glyphs: Vec<ShapedGlyph>,
+    width: f32,
+    rtl: bool,
+}
+
+struct ShapedWord {
+    runs: Vec<ShapedRun>,
+    width: f32,
+}
+
+/// Shape one maximal run of same (font, script) text.
+fn shape_run(font: &LoadedFont, font_id: FontId, script: Script, text: &str) -> ShapedRun {
+    let rtl = is_rtl(script);
+    let mut buf = rustybuzz::UnicodeBuffer::new();
+    buf.push_str(text);
+    buf.set_direction(if rtl {
+        rustybuzz::Direction::RightToLeft
+    } else {
+        rustybuzz::Direction::LeftToRight
+    });
+    buf.set_script(rb_script(script));
+    let out = rustybuzz::shape(&font.rb, &[], buf);
+    let scale = FONT_SIZE / font.rb.units_per_em() as f32;
+    let infos = out.glyph_infos();
+    let positions = out.glyph_positions();
+    let chars: Vec<char> = text.chars().collect();
+    let mut glyphs = Vec::with_capacity(infos.len());
+    let mut width = 0.0f32;
+    for (info, pos) in infos.iter().zip(positions.iter()) {
+        // cluster = byte index of the first char of this glyph in the run.
+        let ch = text
+            .get(info.cluster as usize..)
+            .and_then(|s| s.chars().next())
+            .unwrap_or_else(|| chars.first().copied().unwrap_or(' '));
+        glyphs.push(ShapedGlyph {
+            font_id,
+            glyph_id: info.glyph_id as u16,
+            ch,
+            x_advance: pos.x_advance as f32 * scale,
+            x_offset: pos.x_offset as f32 * scale,
+            y_offset: pos.y_offset as f32 * scale,
+        });
+        width += pos.x_advance as f32 * scale;
+    }
+    ShapedRun {
+        font_id,
+        glyphs,
+        width,
+        rtl,
+    }
+}
+
+/// Shape one word: segment it into (font, script) runs and shape each.
+fn shape_word(set: &FontSet, word: &str) -> ShapedWord {
+    let mut runs: Vec<(FontId, Script, String)> = Vec::new();
+    for ch in word.chars() {
+        let font_id = set.resolve(ch);
+        let script = script_of(ch);
+        if let Some(last) = runs.last_mut() {
+            if last.0 == font_id && last.1 == script {
+                last.2.push(ch);
+                continue;
+            }
+        }
+        runs.push((font_id, script, ch.to_string()));
+    }
+    let mut shaped_runs = Vec::with_capacity(runs.len());
+    let mut width = 0.0f32;
+    for (font_id, script, text) in &runs {
+        let font = set.font(*font_id);
+        let run = shape_run(font, *font_id, *script, text);
+        width += run.width;
+        shaped_runs.push(run);
+    }
+    ShapedWord {
+        runs: shaped_runs,
+        width,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+pub struct HandwriteOptions {
+    pub text: String,
+    pub paper: PaperType,
+    pub pen: Pen,
+    pub seed: u64,
+    pub font_sample: Option<FontSample>,
+    pub handwriting_style: StyleChoice,
+    pub clean_white: bool,
+}
+
+struct PlacedGlyph {
+    font_id: FontId,
+    glyph_id: u16,
+    ch: char,
+    /// pen x (left edge of the glyph advance, before x_offset)
+    x: f32,
+    baseline_y: f32,
+    x_offset: f32,
+    y_offset: f32,
+}
+
+fn line_pitch(paper: PaperType) -> f32 {
+    match paper {
+        PaperType::MathGrid => MATH_LINE_PITCH,
+        _ => LINE_PITCH,
+    }
+}
+
+fn first_baseline(paper: PaperType) -> f32 {
+    match paper {
+        // First grid line at or below the top margin.
+        PaperType::MathGrid => {
+            GRID_ORIGIN + ((MARGIN_TOP - GRID_ORIGIN) / GRID_STEP).ceil() * GRID_STEP
+        }
+        _ => MARGIN_TOP,
+    }
+}
+
+fn paragraph_is_rtl(paragraph: &str) -> bool {
+    paragraph
+        .chars()
+        .find(|c| c.is_alphabetic())
+        .map(|c| is_rtl(script_of(c)))
+        .unwrap_or(false)
+}
+
+fn place_line(
+    words: &[&ShapedWord],
+    line_width: f32,
+    line: usize,
+    rtl: bool,
+    paper: PaperType,
+    placed: &mut Vec<PlacedGlyph>,
+) {
+    let baseline_y = first_baseline(paper) + line as f32 * line_pitch(paper);
+    let max_x = PAGE_WIDTH as f32 - MARGIN_RIGHT;
+    let mut x = if rtl {
+        max_x - line_width
+    } else {
+        MARGIN_LEFT
+    };
+    // RTL paragraph: words run right-to-left (each word internally shaped
+    // RTL by rustybuzz; Latin words inside stay LTR).
+    let order: Vec<&ShapedWord> = if rtl {
+        words.iter().copied().rev().collect()
+    } else {
+        words.to_vec()
+    };
+    for (wi, word) in order.iter().enumerate() {
+        for run in &word.runs {
+            if run.rtl {
+                // Glyphs arrive in output order (rightmost first): lay them
+                // out from the run's right edge moving left.
+                let mut pen = x + run.width;
+                for g in &run.glyphs {
+                    pen -= g.x_advance;
+                    placed.push(PlacedGlyph {
+                        font_id: run.font_id,
+                        glyph_id: g.glyph_id,
+                        ch: g.ch,
+                        x: pen,
+                        baseline_y,
+                        // rustybuzz offsets point along the text direction
+                        // (leftward for RTL); flip to screen coords.
+                        x_offset: -g.x_offset,
+                        y_offset: g.y_offset,
+                    });
+                }
+            } else {
+                let mut pen = x;
+                for g in &run.glyphs {
+                    placed.push(PlacedGlyph {
+                        font_id: run.font_id,
+                        glyph_id: g.glyph_id,
+                        ch: g.ch,
+                        x: pen,
+                        baseline_y,
+                        x_offset: g.x_offset,
+                        y_offset: g.y_offset,
+                    });
+                    pen += g.x_advance;
+                }
+            }
+            x += run.width;
+        }
+        if wi + 1 < order.len() {
+            x += SPACE_ADVANCE;
+        }
+    }
+}
+
+/// Lay out wrapped lines; returns (placed glyphs, line count).
+fn layout(set: &FontSet, text: &str, paper: PaperType) -> (Vec<PlacedGlyph>, usize) {
+    let max_x = PAGE_WIDTH as f32 - MARGIN_RIGHT;
+    let mut placed = Vec::new();
+    let mut line = 0usize;
+    for paragraph in text.split('\n') {
+        let rtl = paragraph_is_rtl(paragraph);
+        let words: Vec<ShapedWord> = paragraph
+            .split(' ')
+            .filter(|w| !w.is_empty())
+            .map(|w| shape_word(set, w))
+            .collect();
+        if words.is_empty() {
+            line += 1;
+            continue;
+        }
+        let mut line_words: Vec<&ShapedWord> = Vec::new();
+        let mut line_w = 0.0f32;
+        for word in &words {
+            let extra = if line_words.is_empty() {
+                0.0
+            } else {
+                SPACE_ADVANCE
+            };
+            if !line_words.is_empty() && MARGIN_LEFT + line_w + extra + word.width > max_x {
+                place_line(&line_words, line_w, line, rtl, paper, &mut placed);
+                line += 1;
+                line_words.clear();
+                line_w = 0.0;
+            }
+            if !line_words.is_empty() {
+                line_w += SPACE_ADVANCE;
+            }
+            line_words.push(word);
+            line_w += word.width;
+        }
+        if !line_words.is_empty() {
+            place_line(&line_words, line_w, line, rtl, paper, &mut placed);
+        }
+        line += 1;
+    }
+    (placed, line)
+}
+
+// ---------------------------------------------------------------------------
+// PNG helpers (tEXt metadata + CRC32)
+// ---------------------------------------------------------------------------
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (i, t) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+        }
+        *t = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+/// Insert a tEXt chunk (keyword + text) into PNG bytes, right before IEND.
+pub fn png_with_text_chunk(png: &[u8], keyword: &str, text: &str) -> Vec<u8> {
+    let mut chunk_data = Vec::new();
+    chunk_data.extend_from_slice(b"tEXt");
+    chunk_data.extend_from_slice(keyword.as_bytes());
+    chunk_data.push(0);
+    chunk_data.extend_from_slice(text.as_bytes());
+    let crc = crc32(&chunk_data);
+    let payload_len = (chunk_data.len() - 4) as u32;
+    let mut out = Vec::with_capacity(png.len() + chunk_data.len() + 12);
+    // Copy everything up to IEND (last 12 bytes).
+    let split = png.len().saturating_sub(12);
+    out.extend_from_slice(&png[..split]);
+    out.extend_from_slice(&payload_len.to_be_bytes());
+    out.extend_from_slice(&chunk_data);
+    out.extend_from_slice(&crc.to_be_bytes());
+    out.extend_from_slice(&png[split..]);
+    out
+}
+
+/// Read the tEXt chunks of a PNG (keyword -> text). Used by tests.
+pub fn png_text_chunks(png: &[u8]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut i = 8usize;
+    while i + 8 <= png.len() {
+        let len = u32::from_be_bytes([png[i], png[i + 1], png[i + 2], png[i + 3]]) as usize;
+        let ty = &png[i + 4..i + 8];
+        if ty == b"tEXt" && i + 8 + len <= png.len() {
+            let data = &png[i + 8..i + 8 + len];
+            if let Some(nul) = data.iter().position(|&b| b == 0) {
+                let k = String::from_utf8_lossy(&data[..nul]).to_string();
+                let v = String::from_utf8_lossy(&data[nul + 1..]).to_string();
+                map.insert(k, v);
+            }
+        }
+        if ty == b"IEND" {
+            break;
+        }
+        i += 12 + len;
+    }
+    map
 }
 
 // ---------------------------------------------------------------------------
@@ -402,178 +877,8 @@ pub fn load_font_sample(dir: &Path, sample_chars: &str) -> Result<FontSample> {
 }
 
 // ---------------------------------------------------------------------------
-// PNG helpers (tEXt metadata + CRC32)
+// Paper, desk effect, rendering
 // ---------------------------------------------------------------------------
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, t) in table.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
-        }
-        *t = c;
-    }
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xFFFF_FFFF
-}
-
-/// Insert a tEXt chunk (keyword + text) into PNG bytes, right before IEND.
-pub fn png_with_text_chunk(png: &[u8], keyword: &str, text: &str) -> Vec<u8> {
-    let mut chunk_data = Vec::new();
-    chunk_data.extend_from_slice(b"tEXt");
-    chunk_data.extend_from_slice(keyword.as_bytes());
-    chunk_data.push(0);
-    chunk_data.extend_from_slice(text.as_bytes());
-    let crc = crc32(&chunk_data);
-    let payload_len = (chunk_data.len() - 4) as u32;
-    let mut out = Vec::with_capacity(png.len() + chunk_data.len() + 12);
-    // Copy everything up to IEND (last 12 bytes).
-    let split = png.len().saturating_sub(12);
-    out.extend_from_slice(&png[..split]);
-    out.extend_from_slice(&payload_len.to_be_bytes());
-    out.extend_from_slice(&chunk_data);
-    out.extend_from_slice(&crc.to_be_bytes());
-    out.extend_from_slice(&png[split..]);
-    out
-}
-
-/// Read the tEXt chunks of a PNG (keyword -> text). Used by tests.
-pub fn png_text_chunks(png: &[u8]) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    let mut i = 8usize;
-    while i + 8 <= png.len() {
-        let len = u32::from_be_bytes([png[i], png[i + 1], png[i + 2], png[i + 3]]) as usize;
-        let ty = &png[i + 4..i + 8];
-        if ty == b"tEXt" && i + 8 + len <= png.len() {
-            let data = &png[i + 8..i + 8 + len];
-            if let Some(nul) = data.iter().position(|&b| b == 0) {
-                let k = String::from_utf8_lossy(&data[..nul]).to_string();
-                let v = String::from_utf8_lossy(&data[nul + 1..]).to_string();
-                map.insert(k, v);
-            }
-        }
-        if ty == b"IEND" {
-            break;
-        }
-        i += 12 + len;
-    }
-    map
-}
-
-// ---------------------------------------------------------------------------
-// Rendering
-// ---------------------------------------------------------------------------
-
-pub struct HandwriteOptions {
-    pub text: String,
-    pub style: NotebookStyle,
-    pub pen: Pen,
-    pub seed: u64,
-    pub font_sample: Option<FontSample>,
-}
-
-struct PlacedChar {
-    ch: char,
-    x: f32,
-    baseline_y: f32,
-    /// width in px (advance)
-    advance: f32,
-    bounds_min_x: f32,
-    bounds_min_y: f32,
-    bounds_w: f32,
-    bounds_h: f32,
-}
-
-fn measure_word(
-    font: &FontArc,
-    word: &str,
-    cache: &mut HashMap<char, (f32, f32, f32, f32, f32)>,
-) -> f32 {
-    let mut w = 0.0f32;
-    for ch in word.chars() {
-        let (adv, _, _, _, _) = char_metrics(font, ch, cache);
-        w += adv;
-    }
-    w
-}
-
-/// (advance, bounds_min_x, bounds_min_y, bounds_w, bounds_h) for a char.
-fn char_metrics(
-    font: &FontArc,
-    ch: char,
-    cache: &mut HashMap<char, (f32, f32, f32, f32, f32)>,
-) -> (f32, f32, f32, f32, f32) {
-    if let Some(m) = cache.get(&ch) {
-        return *m;
-    }
-    let m = if ch == ' ' {
-        (FONT_SIZE * 0.34, 0.0, 0.0, 0.0, 0.0)
-    } else {
-        let glyph = Glyph {
-            id: font.glyph_id(ch),
-            scale: PxScale::from(FONT_SIZE),
-            position: Point { x: 0.0, y: 0.0 },
-        };
-        match font.outline_glyph(glyph) {
-            Some(o) => {
-                let b = o.px_bounds();
-                let adv = b.max.x + FONT_SIZE * 0.10;
-                (adv, b.min.x, b.min.y, b.width(), b.height())
-            }
-            None => (FONT_SIZE * 0.5, 0.0, 0.0, 0.0, 0.0),
-        }
-    };
-    cache.insert(ch, m);
-    m
-}
-
-/// Lay out wrapped lines; returns (placed chars, line count).
-fn layout(
-    font: &FontArc,
-    text: &str,
-    cache: &mut HashMap<char, (f32, f32, f32, f32, f32)>,
-) -> (Vec<PlacedChar>, usize) {
-    let max_x = PAGE_WIDTH as f32 - MARGIN_RIGHT;
-    let mut placed = Vec::new();
-    let mut line = 0usize;
-    let mut x = MARGIN_LEFT;
-    for paragraph in text.split('\n') {
-        for word in paragraph.split(' ') {
-            if word.is_empty() {
-                // consecutive spaces
-                x += FONT_SIZE * 0.34;
-                continue;
-            }
-            let word_w = measure_word(font, word, cache);
-            if x + word_w > max_x && x > MARGIN_LEFT {
-                line += 1;
-                x = MARGIN_LEFT;
-            }
-            for ch in word.chars() {
-                let (adv, minx, miny, w, h) = char_metrics(font, ch, cache);
-                placed.push(PlacedChar {
-                    ch,
-                    x,
-                    baseline_y: MARGIN_TOP + line as f32 * LINE_PITCH,
-                    advance: adv,
-                    bounds_min_x: minx,
-                    bounds_min_y: miny,
-                    bounds_w: w,
-                    bounds_h: h,
-                });
-                x += adv;
-            }
-            x += FONT_SIZE * 0.34; // word gap
-        }
-        line += 1;
-        x = MARGIN_LEFT;
-    }
-    (placed, line)
-}
 
 fn solid_paint(color: Color) -> Paint<'static> {
     let mut p = Paint::default();
@@ -582,19 +887,19 @@ fn solid_paint(color: Color) -> Paint<'static> {
     p
 }
 
-fn draw_ruled_lines(pix: &mut Pixmap, style: NotebookStyle, lines: usize) {
-    let line_color = Color::from_rgba8(127, 179, 213, 150);
-    let grid_color = Color::from_rgba8(148, 163, 184, 110);
-    let margin_color = Color::from_rgba8(224, 120, 86, 150);
-    let paint = solid_paint(line_color);
-    let grid_paint = solid_paint(grid_color);
-    let margin_paint = solid_paint(margin_color);
+/// Ruled lines / grid for the paper. Lined: the baseline of every text row
+/// IS the ruled line (letters sit on the line, descenders cross it — like
+/// real handwriting). MathGrid: exact 5x5 mm light-blue cells plus a red
+/// margin line on the right side. Print: blank.
+fn draw_paper(pix: &mut Pixmap, paper: PaperType, lines: usize) {
     let height = pix.height() as f32;
     let width = pix.width() as f32;
-    match style {
-        NotebookStyle::Lined => {
+    match paper {
+        PaperType::Lined => {
+            let paint = solid_paint(Color::from_rgba8(127, 179, 213, 150));
+            let margin_paint = solid_paint(Color::from_rgba8(224, 120, 86, 150));
             for i in 0..=lines {
-                let y = MARGIN_TOP + i as f32 * LINE_PITCH + FONT_SIZE * 0.38;
+                let y = first_baseline(PaperType::Lined) + i as f32 * LINE_PITCH;
                 if y > height - 20.0 {
                     break;
                 }
@@ -606,24 +911,50 @@ fn draw_ruled_lines(pix: &mut Pixmap, style: NotebookStyle, lines: usize) {
                 pix.fill_rect(r, &margin_paint, Transform::identity(), None);
             }
         }
-        NotebookStyle::Grid => {
-            let step = 48.0f32;
-            let mut y = 40.0f32;
+        PaperType::MathGrid => {
+            let grid_paint = solid_paint(Color::from_rgba8(127, 179, 213, 120));
+            let margin_paint = solid_paint(Color::from_rgba8(224, 120, 86, 170));
+            // Snap to whole pixels and draw 1.5 px lines: a 1.0 px rect at
+            // fractional coords has zero inner width, which trips a
+            // debug_assert in tiny-skia's hairline rasterizer.
+            let mut y = GRID_ORIGIN;
             while y < height - 20.0 {
-                if let Some(r) = Rect::from_xywh(40.0, y, width - 80.0, 1.0) {
+                let yy = y.round();
+                if let Some(r) = Rect::from_xywh(40.0, yy, width - 80.0, 1.5) {
                     pix.fill_rect(r, &grid_paint, Transform::identity(), None);
                 }
-                y += step;
+                y += GRID_STEP;
             }
             let mut x = 40.0f32;
             while x < width - 20.0 {
-                if let Some(r) = Rect::from_xywh(x, 40.0, 1.0, height - 80.0) {
+                let xx = x.round();
+                if let Some(r) = Rect::from_xywh(xx, 40.0, 1.5, height - 80.0) {
                     pix.fill_rect(r, &grid_paint, Transform::identity(), None);
                 }
-                x += step;
+                x += GRID_STEP;
+            }
+            // Red margin line on the RIGHT side.
+            let margin_x = width - 100.0;
+            if let Some(r) = Rect::from_xywh(margin_x, 40.0, 1.5, height - 80.0) {
+                pix.fill_rect(r, &margin_paint, Transform::identity(), None);
             }
         }
-        NotebookStyle::Plain => {}
+        PaperType::Print => {}
+    }
+}
+
+/// Faint paper fibre: deterministic speckles so the page is not flat white.
+fn apply_paper_texture(pix: &mut Pixmap, seed: u64) {
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x9E37_79B9);
+    let w = pix.width() as f32;
+    let h = pix.height() as f32;
+    let paint = solid_paint(Color::from_rgba8(110, 110, 125, 6));
+    for _ in 0..1400 {
+        let x = rng.random_range(0.0..w);
+        let y = rng.random_range(0.0..h);
+        if let Some(r) = Rect::from_xywh(x, y, 1.0, 1.0) {
+            pix.fill_rect(r, &paint, Transform::identity(), None);
+        }
     }
 }
 
@@ -668,6 +999,56 @@ fn apply_photo_light(pix: &mut Pixmap) {
             pix.fill_rect(r, &paint, Transform::identity(), None);
         }
     }
+}
+
+/// Camera shadow at the paper edges: darker corners, like a phone photo.
+fn apply_vignette(pix: &mut Pixmap) {
+    let w = pix.width() as f32;
+    let h = pix.height() as f32;
+    let grad = RadialGradient::new(
+        tiny_skia::Point::from_xy(w / 2.0, h / 2.0),
+        tiny_skia::Point::from_xy(w / 2.0, h / 2.0),
+        (w * w + h * h).sqrt() / 2.0,
+        vec![
+            GradientStop::new(0.0, Color::from_rgba8(0, 0, 0, 0)),
+            GradientStop::new(0.72, Color::from_rgba8(0, 0, 0, 0)),
+            GradientStop::new(1.0, Color::from_rgba8(20, 20, 30, 30)),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    if let Some(g) = grad {
+        let mut paint = Paint::default();
+        paint.shader = g;
+        if let Some(r) = Rect::from_xywh(0.0, 0.0, w, h) {
+            pix.fill_rect(r, &paint, Transform::identity(), None);
+        }
+    }
+}
+
+/// Real desk effect: the page is micro-tilted (0.5-1.2 deg, seeded) on a
+/// warm desk background, with a drop shadow behind it.
+fn compose_desk(content: &Pixmap, seed: u64) -> Pixmap {
+    let w = content.width();
+    let h = content.height();
+    let mut rng = StdRng::seed_from_u64(seed ^ 0x5DEE_CE66);
+    let angle_deg: f32 = rng.random_range(0.5..=1.2) * if rng.random_bool(0.5) { 1.0 } else { -1.0 };
+    let th = angle_deg.to_radians();
+    let (cos, sin) = (th.cos(), th.sin());
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let e = cx * (1.0 - cos) + cy * sin;
+    let f = cy * (1.0 - cos) - cx * sin;
+    let rot = Transform::from_row(cos, sin, -sin, cos, e, f);
+    let mut desk = Pixmap::new(w, h).expect("desk pixmap");
+    desk.fill(Color::from_rgba8(232, 227, 218, 255));
+    let paint = PixmapPaint::default();
+    // Drop shadow: a dark page silhouette, same tilt, offset down-right.
+    let mut shadow = Pixmap::new(w, h).expect("shadow pixmap");
+    shadow.fill(Color::from_rgba8(60, 55, 45, 90));
+    let shadow_t = Transform::from_row(cos, sin, -sin, cos, e + 14.0, f + 18.0);
+    desk.draw_pixmap(0, 0, shadow.as_ref(), &paint, shadow_t, None);
+    desk.draw_pixmap(0, 0, content.as_ref(), &paint, rot, None);
+    desk
 }
 
 /// Stamp a bitmap sample glyph with rotation + shear + pressure alpha.
@@ -749,26 +1130,28 @@ fn blit_sample_glyph(
     }
 }
 
-fn draw_vector_glyph(
+/// Draw one shaped glyph: outline it into a temp pixmap, then stamp it
+/// with the per-glyph slant jitter (rotation + shear + pressure).
+fn draw_shaped_glyph(
     pix: &mut Pixmap,
     font: &FontArc,
-    ch: char,
-    placed: &PlacedChar,
+    placed: &PlacedGlyph,
     angle_deg: f32,
     shear: f32,
     pressure: f32,
     color: (u8, u8, u8),
 ) {
     let glyph = Glyph {
-        id: font.glyph_id(ch),
+        id: GlyphId(placed.glyph_id),
         scale: PxScale::from(FONT_SIZE),
         position: Point { x: 0.0, y: 0.0 },
     };
     let Some(outlined) = font.outline_glyph(glyph) else {
         return;
     };
-    let w = placed.bounds_w.max(1.0).ceil() as u32;
-    let h = placed.bounds_h.max(1.0).ceil() as u32;
+    let bounds = outlined.px_bounds();
+    let w = bounds.width().max(1.0).ceil() as u32;
+    let h = bounds.height().max(1.0).ceil() as u32;
     let Some(mut gp) = Pixmap::new(w, h) else {
         return;
     };
@@ -792,8 +1175,8 @@ fn draw_vector_glyph(
     let b = sin;
     let c = -sin + shear * cos;
     let d = cos;
-    let tx = placed.x + placed.bounds_min_x;
-    let ty = placed.baseline_y + placed.bounds_min_y;
+    let tx = placed.x + placed.x_offset + bounds.min.x;
+    let ty = placed.baseline_y - placed.y_offset + bounds.min.y;
     let transform = Transform::from_row(a, b, c, d, tx, ty);
     let paint = PixmapPaint::default();
     pix.draw_pixmap(0, 0, gp.as_ref(), &paint, transform, None);
@@ -801,20 +1184,27 @@ fn draw_vector_glyph(
 
 /// Render handwriting to PNG bytes (warning embedded in tEXt metadata).
 pub fn render(opts: &HandwriteOptions) -> Result<Vec<u8>> {
-    let font = load_system_font()?;
-    let mut cache: HashMap<char, (f32, f32, f32, f32, f32)> = HashMap::new();
-    let (placed, lines) = layout(&font, &opts.text, &mut cache);
-    let page_height = ((MARGIN_TOP + lines as f32 * LINE_PITCH + MARGIN_BOTTOM).max(1754.0))
-        .ceil() as u32;
-    let mut pix = Pixmap::new(PAGE_WIDTH, page_height)
+    let style_id = opts.handwriting_style.resolve(opts.seed);
+    let fonts = load_font_set(style_id, &opts.text)?;
+    let (placed, lines) = layout(&fonts, &opts.text, opts.paper);
+    let pitch = line_pitch(opts.paper);
+    let first = first_baseline(opts.paper);
+    let page_height = ((first + lines.saturating_sub(1) as f32 * pitch + MARGIN_BOTTOM)
+        .max(1754.0))
+    .ceil() as u32;
+    let mut content = Pixmap::new(PAGE_WIDTH, page_height)
         .ok_or_else(|| anyhow!("failed to allocate {}x{} pixmap", PAGE_WIDTH, page_height))?;
-    pix.fill(Color::from_rgba8(253, 253, 251, 255));
-    draw_ruled_lines(&mut pix, opts.style, lines);
+    if opts.clean_white {
+        content.fill(Color::from_rgba8(255, 255, 255, 255));
+    } else {
+        content.fill(Color::from_rgba8(253, 253, 251, 255));
+        draw_paper(&mut content, opts.paper, lines);
+        apply_paper_texture(&mut content, opts.seed);
+    }
 
     let mut rng = StdRng::seed_from_u64(opts.seed);
     let color = opts.pen.rgb();
     let phase: f32 = rng.random_range(0.0..6.28);
-    let mut char_index = 0usize;
     for p in &placed {
         // Baseline wave: gentle sine + per-letter jitter.
         let wave = (p.x * 0.012 + phase).sin() * 1.8;
@@ -822,22 +1212,20 @@ pub fn render(opts: &HandwriteOptions) -> Result<Vec<u8>> {
         let angle: f32 = rng.random_range(-2.0..2.0);
         let shear: f32 = rng.random_range(-0.06..0.10); // handwriting leans right
         let pressure: f32 = rng.random_range(0.72..1.0);
-        let mut placed_j = PlacedChar {
+        let mut placed_j = PlacedGlyph {
+            font_id: p.font_id,
+            glyph_id: p.glyph_id,
             ch: p.ch,
-            x: p.x,
+            x: p.x + rng.random_range(-0.8..0.8),
             baseline_y: p.baseline_y + wave + jitter_y,
-            advance: p.advance,
-            bounds_min_x: p.bounds_min_x,
-            bounds_min_y: p.bounds_min_y,
-            bounds_w: p.bounds_w,
-            bounds_h: p.bounds_h,
+            x_offset: p.x_offset,
+            y_offset: p.y_offset,
         };
-        // Per-letter slant jitter on the horizontal position too.
-        placed_j.x += rng.random_range(-0.8..0.8);
+        let _ = &mut placed_j;
         if let Some(sample) = &opts.font_sample {
             if let Some(g) = sample.glyphs.get(&p.ch) {
                 blit_sample_glyph(
-                    &mut pix,
+                    &mut content,
                     g,
                     placed_j.x,
                     placed_j.baseline_y,
@@ -846,17 +1234,23 @@ pub fn render(opts: &HandwriteOptions) -> Result<Vec<u8>> {
                     pressure,
                     color,
                 );
-                char_index += 1;
                 continue;
             }
         }
         if p.ch != ' ' {
-            draw_vector_glyph(&mut pix, &font, p.ch, &placed_j, angle, shear, pressure, color);
+            let font = fonts.font(p.font_id);
+            draw_shaped_glyph(&mut content, &font.ab, &placed_j, angle, shear, pressure, color);
         }
-        char_index += 1;
     }
-    let _ = char_index;
-    apply_photo_light(&mut pix);
+    let mut pix = if opts.clean_white {
+        content
+    } else {
+        let mut desk = compose_desk(&content, opts.seed);
+        apply_photo_light(&mut desk);
+        apply_vignette(&mut desk);
+        desk
+    };
+    let _ = &mut pix;
     let png = pix.encode_png().context("failed to encode PNG")?;
     Ok(png_with_text_chunk(&png, "Warning", HANDWRITING_WARNING))
 }
@@ -887,6 +1281,24 @@ pub fn render_to_file(opts: &HandwriteOptions, out: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn test_opts(text: &str) -> HandwriteOptions {
+        HandwriteOptions {
+            text: text.to_string(),
+            paper: PaperType::Lined,
+            pen: Pen::Blue,
+            seed: 42,
+            font_sample: None,
+            handwriting_style: StyleChoice::Style(1),
+            clean_white: false,
+        }
+    }
+
+    fn pixels(png: &[u8]) -> image::RgbaImage {
+        image::load_from_memory(png)
+            .expect("valid PNG")
+            .to_rgba8()
+    }
+
     #[test]
     fn warning_text_is_exact() {
         assert!(HANDWRITING_WARNING.starts_with("Diqqat!"));
@@ -906,29 +1318,18 @@ mod tests {
     }
 
     #[test]
-    fn render_is_deterministic() {
-        let opts = HandwriteOptions {
-            text: "Hello world, this is a test.".to_string(),
-            style: NotebookStyle::Lined,
-            pen: Pen::Blue,
-            seed: 42,
-            font_sample: None,
-        };
-        let a = render(&opts).expect("render");
-        let b = render(&opts).expect("render");
-        assert_eq!(a, b);
-        assert!(a.len() > 1000);
-        let chunks = png_text_chunks(&a);
-        assert_eq!(
-            chunks.get("Warning").map(|s| s.as_str()),
-            Some(HANDWRITING_WARNING)
-        );
+    fn style_registry_has_ten() {
+        assert_eq!(STYLES.len(), 10);
+        for (i, s) in STYLES.iter().enumerate() {
+            assert_eq!(s.id, i as u8 + 1);
+            assert!(!s.name.is_empty());
+            assert!(s.file.ends_with(".ttf"));
+        }
     }
 
     #[test]
-    fn embedded_font_is_cursive_not_dejavu() {
-        let embedded =
-            embedded_font().expect("embedded Caveat must parse and pass the Latin-glyph guard");
+    fn style_one_is_cursive_not_dejavu() {
+        let caveat = LoadedFont::from_bytes(STYLES[0].bytes).expect("Caveat must parse");
         // Caveat 'A' is a narrow, slanted handwriting letterform: much
         // narrower than it is tall. DejaVu Sans 'A' is almost as wide as tall.
         let a_bounds = |font: &FontArc| -> (f32, f32) {
@@ -941,13 +1342,12 @@ mod tests {
             let b = o.px_bounds();
             (b.width(), b.height())
         };
-        let (w, h) = a_bounds(&embedded);
+        let (w, h) = a_bounds(&caveat.ab);
         assert!(w > 0.0 && h > 0.0);
         assert!(
             w < h * 0.85,
-            "embedded 'A' should be narrow like Caveat (w={w}, h={h}), not wide like DejaVu"
+            "Caveat 'A' should be narrow (w={w}, h={h}), not wide like DejaVu"
         );
-        // If DejaVu is installed, prove the two faces really differ.
         if let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") {
             if let Some(dj) = font_from_bytes(bytes) {
                 let (dw, _dh) = a_bounds(&dj);
@@ -957,27 +1357,257 @@ mod tests {
                 );
             }
         }
-        // And load_system_font() must return the embedded face, not a fallback.
-        let loaded = load_system_font().expect("load font");
-        let (lw, _) = a_bounds(&loaded);
-        assert!(
-            (lw - w).abs() < 0.01,
-            "load_system_font must return the embedded Caveat face"
+    }
+
+    #[test]
+    fn render_is_deterministic() {
+        let opts = test_opts("Hello world, this is a test.");
+        let a = render(&opts).expect("render");
+        let b = render(&opts).expect("render");
+        assert_eq!(a, b);
+        assert!(a.len() > 1000);
+        let chunks = png_text_chunks(&a);
+        assert_eq!(
+            chunks.get("Warning").map(|s| s.as_str()),
+            Some(HANDWRITING_WARNING)
         );
     }
 
     #[test]
-    fn render_grid_and_plain() {
-        for style in [NotebookStyle::Grid, NotebookStyle::Plain] {
-            let opts = HandwriteOptions {
-                text: "Grid test 123".to_string(),
-                style,
-                pen: Pen::Black,
-                seed: 7,
-                font_sample: None,
-            };
+    fn random_style_is_deterministic_for_seed() {
+        let mut a = test_opts("Salom dunyo.");
+        a.handwriting_style = StyleChoice::Random;
+        a.seed = 7;
+        let png_a = render(&a).expect("render");
+        let png_b = render(&a).expect("render");
+        assert_eq!(png_a, png_b);
+        // Different seeds pick different styles (almost surely different bytes).
+        let mut c = test_opts("Salom dunyo.");
+        c.handwriting_style = StyleChoice::Random;
+        c.seed = 8;
+        let png_c = render(&c).expect("render");
+        assert_ne!(png_a, png_c);
+        assert_eq!(StyleChoice::Random.resolve(7), StyleChoice::Random.resolve(7));
+    }
+
+    #[test]
+    fn all_ten_styles_render() {
+        for id in 1..=10u8 {
+            let mut opts = test_opts("Salom dunyo! The quick brown fox 123.");
+            opts.handwriting_style = StyleChoice::Style(id);
+            let png = render(&opts).expect("render");
+            assert!(png.starts_with(&[0x89, b'P', b'N', b'G']), "style {id}");
+            assert!(png.len() > 1000, "style {id} too small");
+        }
+    }
+
+    #[test]
+    fn styles_produce_different_output() {
+        let mut a = test_opts("Salom dunyo! The quick brown fox.");
+        a.handwriting_style = StyleChoice::Style(1);
+        let mut b = test_opts("Salom dunyo! The quick brown fox.");
+        b.handwriting_style = StyleChoice::Style(7);
+        assert_ne!(render(&a).unwrap(), render(&b).unwrap());
+    }
+
+    #[test]
+    fn cyrillic_fallback_in_latin_only_style() {
+        // Patrick Hand (7) has no Cyrillic at all: Russian must fall back
+        // to Caveat and still render real glyphs, not .notdef boxes.
+        let set = load_font_set(7, "Привет мир").expect("font set");
+        let word = shape_word(&set, "Привет");
+        let glyphs: Vec<&ShapedGlyph> =
+            word.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0), "no .notdef tofu");
+        assert!(
+            glyphs.iter().any(|g| g.font_id == FontId::Cyrillic),
+            "Cyrillic run must use the fallback face"
+        );
+        let mut opts = test_opts("Привет, мир! Это тестовая запись.");
+        opts.handwriting_style = StyleChoice::Style(7);
+        let png = render(&opts).expect("render");
+        assert!(png.len() > 1000);
+    }
+
+    #[test]
+    fn kazakh_letters_render_in_every_style() {
+        // ә ғ қ ң ө ұ ү һ і — full Kazakh set, in every style (fallback
+        // covers the styles whose own font lacks them).
+        for id in 1..=10u8 {
+            let mut opts = test_opts("Қазақстан: ә ғ қ ң ө ұ ү һ і.");
+            opts.handwriting_style = StyleChoice::Style(id);
+            let png = render(&opts).expect("render");
+            assert!(png.len() > 1000, "style {id} failed Kazakh text");
+        }
+    }
+
+    #[test]
+    fn uzbek_apostrophes_render() {
+        let mut opts = test_opts("O‘zbek tili, g‘alaba, o‘qituvchi.");
+        opts.handwriting_style = StyleChoice::Style(7);
+        let png = render(&opts).expect("render");
+        assert!(png.len() > 1000);
+    }
+
+    #[test]
+    fn arabic_rtl_shapes_and_renders() {
+        let set = load_font_set(1, "السلام عليكم").expect("font set");
+        let word = shape_word(&set, "السلام");
+        assert!(word.runs.iter().all(|r| r.rtl), "Arabic run must be RTL");
+        let glyphs: Vec<&ShapedGlyph> =
+            word.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0), "no .notdef tofu");
+        assert!(
+            glyphs.iter().any(|g| g.font_id == FontId::Arabic),
+            "Arabic run must use the Marhey fallback face"
+        );
+        let mut opts = test_opts("السلام عليكم، هذا اختبار للخط العربي.");
+        opts.handwriting_style = StyleChoice::Random;
+        opts.seed = 3;
+        let png = render(&opts).expect("render");
+        assert!(png.len() > 1000);
+        // RTL paragraph: ink must reach the right side of the page.
+        let img = pixels(&png);
+        let mut ink_right = 0usize;
+        for y in 100..400 {
+            for x in 900..1200 {
+                let p = img.get_pixel(x, y);
+                if p[2] < 200 && p[0] < 200 {
+                    ink_right += 1;
+                }
+            }
+        }
+        assert!(ink_right > 50, "RTL text should put ink on the right side");
+    }
+
+    #[test]
+    fn hindi_devanagari_renders() {
+        let set = load_font_set(1, "नमस्ते दुनिया").expect("font set");
+        let word = shape_word(&set, "नमस्ते");
+        let glyphs: Vec<&ShapedGlyph> =
+            word.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0));
+        assert!(glyphs.iter().any(|g| g.font_id == FontId::Devanagari));
+        let mut opts = test_opts("नमस्ते दुनिया, यह हिंदी में एक परीक्षण है।");
+        opts.handwriting_style = StyleChoice::Style(3);
+        let png = render(&opts).expect("render");
+        assert!(png.len() > 1000);
+    }
+
+    #[test]
+    fn korean_renders() {
+        let set = load_font_set(1, "안녕하세요").expect("font set");
+        let word = shape_word(&set, "안녕하세요");
+        let glyphs: Vec<&ShapedGlyph> =
+            word.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0));
+        assert!(glyphs.iter().any(|g| g.font_id == FontId::Hangul));
+        let mut opts = test_opts("안녕하세요, 이것은 한국어 테스트입니다.");
+        opts.handwriting_style = StyleChoice::Style(5);
+        let png = render(&opts).expect("render");
+        assert!(png.len() > 1000);
+    }
+
+    #[test]
+    fn japanese_renders() {
+        let set = load_font_set(1, "こんにちは漢字").expect("font set");
+        let word = shape_word(&set, "こんにちは");
+        let glyphs: Vec<&ShapedGlyph> =
+            word.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().all(|g| g.glyph_id != 0));
+        assert!(glyphs.iter().any(|g| g.font_id == FontId::Japanese));
+        let mut opts = test_opts("こんにちは、これは日本語のテストです。漢字も書けます。");
+        opts.handwriting_style = StyleChoice::Style(9);
+        let png = render(&opts).expect("render");
+        assert!(png.len() > 1000);
+    }
+
+    #[test]
+    fn render_papers() {
+        for paper in [PaperType::MathGrid, PaperType::Print] {
+            let mut opts = test_opts("Grid test 123");
+            opts.paper = paper;
             let png = render(&opts).expect("render");
             assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+        }
+    }
+
+    #[test]
+    fn math_grid_has_grid_and_right_margin() {
+        let mut opts = test_opts("a b c");
+        opts.paper = PaperType::MathGrid;
+        let png = render(&opts).expect("render");
+        let img = pixels(&png);
+        // Light-blue grid pixels somewhere in the top strip (rotation
+        // shifts exact rows, so count in a band, not one pixel).
+        let mut grid = 0usize;
+        for y in 20..70 {
+            for x in 100..1100 {
+                let p = img.get_pixel(x, y);
+                if p[0] < 225 && p[2] > 210 && p[2] > p[0] + 10 {
+                    grid += 1;
+                }
+            }
+        }
+        assert!(grid > 100, "math grid lines missing (found {grid})");
+        // Red margin line on the RIGHT side.
+        let mut margin = 0usize;
+        for y in 300..1700 {
+            for x in 1120..1240 {
+                let p = img.get_pixel(x, y);
+                if p[0] > 200 && p[1] < 200 && p[2] < 200 {
+                    margin += 1;
+                }
+            }
+        }
+        assert!(margin > 100, "right red margin line missing (found {margin})");
+    }
+
+    #[test]
+    fn lined_baseline_touches_line() {
+        let opts = test_opts("Hello world");
+        let png = render(&opts).expect("render");
+        let img = pixels(&png);
+        // Ruled-line coloured pixels in the band around the first baseline
+        // (y=130, rotation shifts it a few px at the edges).
+        let lineish = |p: &image::Rgba<u8>| p[2] > 200 && p[0] < 225 && p[2] > p[0];
+        let mut on_line = 0usize;
+        for y in 110..150 {
+            for x in 500..1100 {
+                if lineish(img.get_pixel(x, y)) {
+                    on_line += 1;
+                }
+            }
+        }
+        assert!(on_line > 500, "ruled line missing at baseline (found {on_line})");
+        // No ruled line in the gap between line 1 (130) and line 2 (226).
+        let mut in_gap = 0usize;
+        for y in 160..210 {
+            for x in 500..1100 {
+                if lineish(img.get_pixel(x, y)) {
+                    in_gap += 1;
+                }
+            }
+        }
+        assert!(in_gap < 50, "unexpected ruled line in the gap (found {in_gap})");
+    }
+
+    #[test]
+    fn clean_white_has_no_lines_or_desk() {
+        let mut opts = test_opts("Hello world");
+        opts.clean_white = true;
+        let png = render(&opts).expect("render");
+        let img = pixels(&png);
+        // Pure white where a ruled line would be, and at the corners
+        // (no desk background, no shadow, no gradient).
+        for (x, y) in [(500, 130), (5, 5), (1235, 5), (5, 1749)] {
+            let p = img.get_pixel(x, y);
+            assert_eq!((p[0], p[1], p[2]), (255, 255, 255), "pixel ({x},{y}) not white");
         }
     }
 
@@ -998,4 +1628,3 @@ mod tests {
         assert_eq!(comps.len(), 2);
     }
 }
-

@@ -136,6 +136,10 @@ class AppState extends ChangeNotifier {
   String hwText = 'Assalomu alaykum.\nBu mening daftarim.';
   NotebookStyle hwStyle = NotebookStyle.lined;
   PenColor hwPen = PenColor.blue;
+  /// 0 = Random style, 1-10 = the style in [handwritingStyleNames].
+  int hwFontStyle = 1;
+  /// Clean white page: ink only, for printing on real notebook paper.
+  bool hwCleanWhite = false;
   String? hwOutputPath;
   String? hwStatus;
   bool hwGenerating = false;
@@ -155,6 +159,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setHwFontStyle(int value) {
+    hwFontStyle = value.clamp(0, 10);
+    notifyListeners();
+  }
+
+  void setHwCleanWhite(bool value) {
+    hwCleanWhite = value;
+    notifyListeners();
+  }
+
   Future<void> generateHandwriting() async {
     if (hwGenerating || hwText.trim().isEmpty) {
       return;
@@ -167,6 +181,8 @@ class AppState extends ChangeNotifier {
         text: hwText,
         style: hwStyle,
         pen: hwPen,
+        fontStyle: hwFontStyle,
+        cleanWhite: hwCleanWhite,
         outPath: 'notebook.png',
       );
       hwOutputPath = out;

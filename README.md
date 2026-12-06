@@ -7,9 +7,9 @@ inkflow turns lecture pages into handwritten notebook pages, builds real
 and runs an anti-hallucination AI agent loop — with the heavy work done
 locally in Rust, and the UI in Flutter.
 
-> **Status:** v0.1.0 — Rust core + Flutter app + CI + Android APK release.
+> **Status:** v0.2.0 — Rust core + Flutter app + CI + Android APK release.
 > CI and Release are green on GitHub Actions.
-> [Latest release](https://github.com/firdavss-09/inkflow/releases/tag/v0.1.0)
+> [Latest release](https://github.com/firdavss-09/inkflow/releases/tag/v0.2.0)
 
 ## Features
 
@@ -34,9 +34,18 @@ Context: `-c 2048` (Light) / `-c 4096` (Pro).
 Pure Rust (`tiny-skia` + `image`) renders text as blue/black pen on lined or
 grid notebook paper: per-letter slant jitter, baseline wave, ink-pressure
 variation, natural word spacing, and a phone-photo light/shadow gradient.
-The [Caveat](https://github.com/google/fonts/tree/main/ofl/caveat) font
-(SIL OFL 1.1) is embedded in the binary with `include_bytes!`, so real
-cursive handwriting renders on any phone without a system font.
+**10 handwriting styles** (all SIL OFL, embedded in the binary):
+Caveat, Kalam, Bad Script, Marck Script, Neucha, Pangolin, Patrick Hand,
+Handlee, Bellota, Shantell Sans — pick Style 1–10 or Random per document.
+**Multi-script, with automatic font fallback** (shaped by `rustybuzz`):
+Cyrillic → Caveat, Arabic/Persian (RTL, letters join) → Marhey, Hindi
+(Devanagari) → Kalam, Korean → Nanum Pen Script, Japanese → Yomogi — so
+10 students sharing one app each get different handwriting, in their own
+language. **Papers:** Lined (every ruled line gets text, baseline touches
+the line), Math Grid (real 5×5 mm light-blue cells, red margin line on the
+right), Print (blank). A micro-tilt (0.5–1.2°), drop shadow, paper texture
+and light gradient make it look photographed on a desk; `--clean-white`
+turns all of that off (ink only) for printing on real notebook paper.
 Personal font cloning: give it a photo of your own alphabet sample and it
 writes in your handwriting.
 
@@ -94,7 +103,7 @@ inkflow/
 │   ├── src/docs.rs       # PDF / scanner / .docx / .pptx
 │   ├── src/agent.rs      # Verbatim/Grounded agent loop + tool calling
 │   ├── src/llama.rs      # llama.cpp + Cloud HTTP client
-│   └── assets/fonts/     # Caveat-Regular.ttf (OFL) + OFL.txt
+│   └── assets/fonts/     # 13 OFL handwriting fonts (10 styles + 3 fallbacks) + OFL.txt
 ├── flutter_app/          # Flutter (Dart) app — Android, iOS, Desktop
 │   └── lib/              # Chat, Hardware, Handwriting Studio, Tools
 ├── smoke-test.sh         # End-to-end checks for the Rust core
@@ -137,8 +146,9 @@ llama-server -m Qwen2.5-1.5B-Instruct-Q4_K_M.gguf \
 
 - This VM is Tier Light (7 GB RAM): the 3B model path is code-verified,
   not run on a 12 GB device.
-- No handwritten font is installed on the build VM — the embedded Caveat
-  font covers that; install Caveat/Kalam locally for the same result.
+- The embedded handwriting fonts cover every script the app renders; no
+  system font is needed on any device. Release binary is ~19 MB (11 MB of
+  it is the 13 embedded fonts).
 - Local llama.cpp and Cloud backends are real code, tested for graceful
   offline fallback; they were not tested live against a running server.
 - `.docx` / `.pptx` are validated as OOXML (zip + well-formed XML +
@@ -149,7 +159,8 @@ llama-server -m Qwen2.5-1.5B-Instruct-Q4_K_M.gguf \
 
 ## License
 
-Code is open source. The embedded handwriting font
-[Caveat](https://github.com/google/fonts/tree/main/ofl/caveat) is
-Copyright 2014 The Caveat Project Authors, licensed under the
+Code is open source. All 13 embedded handwriting fonts
+(Caveat, Kalam, Bad Script, Marck Script, Neucha, Pangolin, Patrick Hand,
+Handlee, Bellota, Shantell Sans, Marhey, Nanum Pen Script, Yomogi) are
+from [Google Fonts](https://github.com/google/fonts), licensed under the
 [SIL Open Font License 1.1](rust/assets/fonts/OFL.txt).

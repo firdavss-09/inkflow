@@ -12,7 +12,8 @@ import 'package:ffi/ffi.dart';
 ///   const char* inkflow_hardware_json(void);
 ///   void        inkflow_free_string(char* s);
 ///   int         inkflow_handwrite(const char* text, const char* style,
-///                                 const char* pen, const char* out_path);
+///                                 const char* font_style, const char* pen,
+///                                 int clean_white, const char* out_path);
 ///   // returns 0 on success, non-zero on error
 ///
 /// The library name is platform-dependent:
@@ -76,6 +77,8 @@ final class InkflowFfi {
     Pointer<Utf8>,
     Pointer<Utf8>,
     Pointer<Utf8>,
+    int,
+    Pointer<Utf8>,
   )
   _handwrite = _lib
       .lookup<
@@ -84,6 +87,8 @@ final class InkflowFfi {
             Pointer<Utf8>,
             Pointer<Utf8>,
             Pointer<Utf8>,
+            Pointer<Utf8>,
+            Int32,
             Pointer<Utf8>,
           )
         >
@@ -106,25 +111,36 @@ final class InkflowFfi {
   }
 
   /// Renders handwriting to [outPath] via the Rust core.
-  /// Throws [StateError] on non-zero return.
+  /// [fontStyle] is '1'..'10' or 'random'. Throws [StateError] on non-zero return.
   void handwrite({
     required String text,
     required String style,
+    required String fontStyle,
     required String pen,
+    required bool cleanWhite,
     required String outPath,
   }) {
     final textPtr = text.toNativeUtf8();
     final stylePtr = style.toNativeUtf8();
+    final fontStylePtr = fontStyle.toNativeUtf8();
     final penPtr = pen.toNativeUtf8();
     final outPtr = outPath.toNativeUtf8();
     try {
-      final code = _handwrite(textPtr, stylePtr, penPtr, outPtr);
+      final code = _handwrite(
+        textPtr,
+        stylePtr,
+        fontStylePtr,
+        penPtr,
+        cleanWhite ? 1 : 0,
+        outPtr,
+      );
       if (code != 0) {
         throw StateError('inkflow_handwrite failed with code $code');
       }
     } finally {
       calloc.free(textPtr);
       calloc.free(stylePtr);
+      calloc.free(fontStylePtr);
       calloc.free(penPtr);
       calloc.free(outPtr);
     }

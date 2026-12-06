@@ -37,9 +37,18 @@ enum Commands {
         /// Output PNG path.
         #[arg(long)]
         out: PathBuf,
-        /// Notebook style: lined, grid, plain.
+        /// Notebook paper: lined, grid (real 5x5 mm math grid), plain.
         #[arg(long, value_enum, default_value = "lined")]
         style: StyleArg,
+        /// Handwriting style: 1-10 (Caveat, Kalam, Bad Script, Marck Script,
+        /// Neucha, Pangolin, Patrick Hand, Handlee, Bellota, Shantell Sans)
+        /// or "random".
+        #[arg(long, default_value = "1")]
+        font_style: String,
+        /// Clean white page: no ruled lines, no desk effect — ink only,
+        /// for printing on real notebook paper.
+        #[arg(long)]
+        clean_white: bool,
         /// Pen colour: blue, black.
         #[arg(long, value_enum, default_value = "blue")]
         pen: PenArg,
@@ -178,6 +187,21 @@ enum ModeArg {
     Grounded,
 }
 
+/// Parse a handwriting style choice: "1".."10" or "random".
+fn parse_style_choice(s: &str) -> Result<handwriting::StyleChoice> {
+    let s = s.trim().to_lowercase();
+    if s == "random" {
+        return Ok(handwriting::StyleChoice::Random);
+    }
+    match s.parse::<u8>() {
+        Ok(n) if (1..=10).contains(&n) => Ok(handwriting::StyleChoice::Style(n)),
+        _ => Err(anyhow!(
+            "invalid --font-style {:?}: use 1-10 or \"random\"",
+            s
+        )),
+    }
+}
+
 /// Parse a page spec: "14..18", "14-18" or "14,15,18" (also mixed "1,3..5").
 fn parse_pages(spec: &str) -> Result<Vec<u32>> {
     let mut pages = Vec::new();
@@ -275,16 +299,19 @@ fn main() -> Result<()> {
             text,
             out,
             style,
+            font_style,
+            clean_white,
             pen,
             seed,
             font_sample,
             sample_chars,
         } => {
-            let style = match style {
-                StyleArg::Lined => handwriting::NotebookStyle::Lined,
-                StyleArg::Grid => handwriting::NotebookStyle::Grid,
-                StyleArg::Plain => handwriting::NotebookStyle::Plain,
+            let paper = match style {
+                StyleArg::Lined => handwriting::PaperType::Lined,
+                StyleArg::Grid => handwriting::PaperType::MathGrid,
+                StyleArg::Plain => handwriting::PaperType::Print,
             };
+            let handwriting_style = parse_style_choice(&font_style)?;
             let pen = match pen {
                 PenArg::Blue => handwriting::Pen::Blue,
                 PenArg::Black => handwriting::Pen::Black,
@@ -298,10 +325,12 @@ fn main() -> Result<()> {
             };
             let opts = handwriting::HandwriteOptions {
                 text,
-                style,
+                paper,
                 pen,
                 seed,
                 font_sample: sample,
+                handwriting_style,
+                clean_white,
             };
             handwriting::render_to_file(&opts, &out)?;
             println!("Wrote {} ({} bytes)", out.display(), std::fs::metadata(&out)?.len());

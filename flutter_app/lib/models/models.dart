@@ -272,6 +272,35 @@ extension PenColorLabel on PenColor {
   }
 }
 
+/// The 10 handwriting styles (v0.2.0), in the same order as the Rust core
+/// registry: 1 Caveat, 2 Kalam, 3 Bad Script, 4 Marck Script, 5 Neucha,
+/// 6 Pangolin, 7 Patrick Hand, 8 Handlee, 9 Bellota, 10 Shantell Sans.
+/// Style 0 means Random (seeded in the Rust core).
+const List<String> handwritingStyleNames = <String>[
+  'Caveat',
+  'Kalam',
+  'Bad Script',
+  'Marck Script',
+  'Neucha',
+  'Pangolin',
+  'Patrick Hand',
+  'Handlee',
+  'Bellota',
+  'Shantell Sans',
+];
+
+/// Quick language / script check samples for the Handwriting Studio.
+/// Each fills the text field so the user can see that script render.
+const List<(String, String)> handwritingSamples = <(String, String)>[
+  ('O‘zbek', 'Assalomu alaykum! O‘zbek tili g‘alaba qozonadi.'),
+  ('Русский', 'Привет, мир! Это тестовая запись на русском языке.'),
+  ('Қазақша', 'Сәлем, әлем! Қазақ тілі: ә, ғ, қ, ң, ө, ұ, ү, һ, і.'),
+  ('العربية', 'السلام عليكم، هذا اختبار للخط العربي.'),
+  ('हिन्दी', 'नमस्ते दुनिया, यह हिंदी में एक परीक्षण है।'),
+  ('한국어', '안녕하세요, 이것은 한국어 테스트입니다.'),
+  ('日本語', 'こんにちは、これは日本語のテストです。漢字も書けます。'),
+];
+
 /// The honest warning shown on EVERY handwriting generation, in the UI and
 /// in the image metadata (Rust core).
 const String handwritingWarning =

@@ -79,6 +79,49 @@ class _HandwritingScreenState extends State<HandwritingScreen> {
             ),
             const SizedBox(height: 16),
             SectionCard(
+              icon: Icons.style_outlined,
+              title: 'Xusnixat uslubi',
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (var i = 0; i <= 10; i++)
+                    ChoiceChip(
+                      label: Text(
+                        i == 0
+                            ? 'Tasodifiy'
+                            : '${handwritingStyleNames[i - 1]} ($i)',
+                      ),
+                      selected: state.hwFontStyle == i,
+                      onSelected: (_) => state.setHwFontStyle(i),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            SectionCard(
+              icon: Icons.language_outlined,
+              title: 'Til / Namuna',
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final sample in handwritingSamples)
+                    OutlinedButton(
+                      onPressed: () {
+                        state.setHwText(sample.$2);
+                        _textController.text = sample.$2;
+                        _textController.selection = TextSelection.collapsed(
+                          offset: sample.$2.length,
+                        );
+                      },
+                      child: Text(sample.$1),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            SectionCard(
               icon: Icons.create_outlined,
               title: 'Ruchka',
               child: SegmentedButton<PenColor>(
@@ -94,6 +137,19 @@ class _HandwritingScreenState extends State<HandwritingScreen> {
                 onSelectionChanged: (selection) {
                   state.setHwPen(selection.first);
                 },
+              ),
+            ),
+            const SizedBox(height: 16),
+            SectionCard(
+              icon: Icons.print_outlined,
+              title: 'Printer uchun',
+              child: SwitchListTile(
+                title: const Text('Oq (toza) rejim'),
+                subtitle: const Text(
+                  'Chiziqsiz, soya va gradyentsiz — haqiqiy daftarga bosish uchun.',
+                ),
+                value: state.hwCleanWhite,
+                onChanged: state.setHwCleanWhite,
               ),
             ),
             const SizedBox(height: 16),

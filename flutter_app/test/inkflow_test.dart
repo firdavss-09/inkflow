@@ -155,13 +155,58 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text(handwritingWarning), findsWidgets);
+      // v0.2.0 controls: style picker, language samples, clean-white.
+      // ListView builds lazily: scroll each card into view before asserting.
+      await tester.scrollUntilVisible(
+        find.text('Xusnixat uslubi'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Xusnixat uslubi'), findsOneWidget);
+      expect(find.text('Tasodifiy'), findsOneWidget);
+      expect(find.text('Caveat (1)'), findsOneWidget);
+      expect(find.text('Shantell Sans (10)'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Til / Namuna'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Til / Namuna'), findsOneWidget);
+      expect(find.text('O‘zbek'), findsOneWidget);
+      expect(find.text('日本語'), findsOneWidget);
+      // Tapping a language sample fills the text field.
+      await tester.tap(find.text('Қазақша'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Matn'),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final field = tester.widget<TextField>(find.byType(TextField).first);
+      expect(field.controller?.text, contains('Қазақ тілі'));
+      await tester.scrollUntilVisible(
+        find.text('Oq (toza) rejim'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('Oq (toza) rejim'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Jonli oldindan ko‘rish'),
         300,
         scrollable: find.byType(Scrollable).first,
       );
       expect(find.text('Jonli oldindan ko‘rish'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Chiziqli'),
+        -300,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Chiziqli'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Ko‘k ruchka'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Ko‘k ruchka'), findsOneWidget);
     });
   });

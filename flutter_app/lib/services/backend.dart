@@ -17,6 +17,8 @@ abstract class InkflowBackend {
     required String text,
     required NotebookStyle style,
     required PenColor pen,
+    required int fontStyle,
+    required bool cleanWhite,
     required String outPath,
   });
 
@@ -93,12 +95,16 @@ class FfiBackend implements InkflowBackend {
     required String text,
     required NotebookStyle style,
     required PenColor pen,
+    required int fontStyle,
+    required bool cleanWhite,
     required String outPath,
   }) async {
     _ffi.handwrite(
       text: text,
       style: style.cliArg,
       pen: pen.cliArg,
+      fontStyle: fontStyle == 0 ? 'random' : fontStyle.toString(),
+      cleanWhite: cleanWhite,
       outPath: outPath,
     );
     return outPath;
@@ -119,7 +125,8 @@ class FfiBackend implements InkflowBackend {
 /// CLI contract (Rust core):
 ///   inkflow hardware --json
 ///   inkflow handwrite --text ... --style lined|grid|plain
-///           --pen blue|black --out `<path>`
+///           --pen blue|black --font-style 1|...|10|random [--clean-white]
+///           --out `<path>`
 ///   inkflow pdf-split --input `<pdf>` --pages 14..18 --out `<pdf>`
 ///   inkflow pdf-merge --inputs `<a,b>` --out `<pdf>`
 ///   inkflow pdf-compress --input `<pdf>` --out `<pdf>`
@@ -164,9 +171,11 @@ class CliBackend implements InkflowBackend {
     required String text,
     required NotebookStyle style,
     required PenColor pen,
+    required int fontStyle,
+    required bool cleanWhite,
     required String outPath,
   }) async {
-    final result = await _run(<String>[
+    final args = <String>[
       'handwrite',
       '--text',
       text,
@@ -174,9 +183,15 @@ class CliBackend implements InkflowBackend {
       style.cliArg,
       '--pen',
       pen.cliArg,
+      '--font-style',
+      fontStyle == 0 ? 'random' : fontStyle.toString(),
       '--out',
       outPath,
-    ]);
+    ];
+    if (cleanWhite) {
+      args.add('--clean-white');
+    }
+    final result = await _run(args);
     if (result.exitCode != 0) {
       throw StateError('inkflow handwrite failed: ${result.stderr}');
     }
@@ -346,6 +361,8 @@ class MockBackend implements InkflowBackend {
     required String text,
     required NotebookStyle style,
     required PenColor pen,
+    required int fontStyle,
+    required bool cleanWhite,
     required String outPath,
   }) async {
     // No real render in demo mode; the live preview is drawn by the UI.

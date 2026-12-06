@@ -31,7 +31,7 @@ cargo test            # 31 unit + 8 integration tests
 | Command | What it does |
 |---|---|
 | `inkflow hardware [--json]` | RAM/CPU detection, tier, allowed models, llama.cpp flags |
-| `inkflow handwrite --text T --out out.png [--style lined\|grid\|plain] [--pen blue\|black] [--seed N] [--font-sample DIR]` | Notebook handwriting PNG |
+| `inkflow handwrite --text T --out out.png [--style lined\|grid\|plain] [--font-style 1..10\|random] [--pen blue\|black] [--seed N] [--clean-white] [--font-sample DIR]` | Notebook handwriting PNG |
 | `inkflow pdf-split --input in.pdf --pages 14..18 --out out.pdf` | Keep pages 14–18 (`14-18` and `14,15,18` also work) |
 | `inkflow pdf-merge --inputs a.pdf,b.pdf --out out.pdf` | Merge PDFs |
 | `inkflow pdf-compress --input in.pdf --out out.pdf` | Stream compression (output never larger than input) |
@@ -77,20 +77,34 @@ variation, natural word spacing and a light/shadow gradient like a phone
 photo of paper on a desk. Rendering is deterministic: same text + `--seed`
 gives the same PNG.
 
-### Embedded handwriting font (no system-font dependency)
+### Embedded handwriting fonts (no system-font dependency)
 
-The renderer embeds **Caveat** (`assets/fonts/Caveat-Regular.ttf`,
-403,648 bytes) with `include_bytes!`, so output is real cursive
-handwriting on any device — no installed handwriting font needed. The
-file is the variable font (`Caveat[wght].ttf` from the Google Fonts
-GitHub repo); `ab_glyph` renders its default Regular 400 instance.
-Caveat is licensed under the **SIL Open Font License 1.1** —
-`assets/fonts/OFL.txt` (Copyright 2014 The Caveat Project Authors).
-Font fallback order: embedded Caveat → `INKFLOW_FONT` override /
-installed system fonts (DejaVu Sans / Liberation Sans), with a
-Latin-glyph guard ('A' must map to a real outlined glyph, not `.notdef`).
-A unit test (`embedded_font_is_cursive_not_dejavu`) proves the embedded
-face is loaded and is genuinely narrower than DejaVu Sans.
+The renderer embeds **13 handwriting fonts** from Google Fonts
+(`assets/fonts/`, ~11 MB) with `include_bytes!`, so output is real
+cursive handwriting on any device — no installed handwriting font needed:
+
+- **10 styles** (`--font-style 1..10` or `random`): Caveat, Kalam,
+  Bad Script, Marck Script, Neucha, Pangolin, Patrick Hand, Handlee,
+  Bellota, Shantell Sans.
+- **Script fallbacks** (used automatically when the chosen style lacks a
+  script): Cyrillic → Caveat, Arabic/Persian (RTL) → Marhey, Devanagari
+  → Kalam, Korean → Nanum Pen Script, Japanese → Yomogi. Text is shaped
+  with `rustybuzz`, so Arabic joins and flows right-to-left and
+  Devanagari forms conjuncts. A Latin-only style still renders Russian
+  or Kazakh correctly, in the fallback face for those runs.
+
+Papers: `--style lined` writes on every ruled line with the baseline
+touching the line; `--style grid` is a real 5×5 mm math grid with a red
+margin line on the right; `--style plain` is blank. Every render gets a
+micro-tilt (0.5–1.2°), drop shadow, paper texture and phone-photo light
+gradient — `--clean-white` turns all of that off (ink only) for printing
+on real notebook paper.
+
+All fonts are licensed under the **SIL Open Font License 1.1** —
+`assets/fonts/OFL.txt`. `INKFLOW_FONT` overrides the style font with a
+.ttf from disk. A unit test proves the embedded Caveat 'A' is genuinely
+narrower than DejaVu Sans (i.e. the embedded face, not a fallback, is
+loaded).
 
 ### Personal font cloning (`--font-sample DIR`)
 

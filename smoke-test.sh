@@ -82,6 +82,45 @@ check_output_contains "handwrite grid style" "Diqqat!" \
   "$BIN" handwrite --text "Grid test 123." --out note-grid.png --style grid --pen black
 check_output_contains "handwrite plain style" "Diqqat!" \
   "$BIN" handwrite --text "Plain test." --out note-plain.png --style plain
+
+echo "== handwriting v0.2.0: 10 styles + scripts =="
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  check_output_contains "handwrite style $i" "Diqqat!" \
+    "$BIN" handwrite --text "Salom dunyo! The quick brown fox 123." --out "style-$i.png" --style lined --font-style "$i"
+done
+check "styles 1 and 7 differ" bash -c "! cmp -s style-1.png style-7.png"
+check_output_contains "handwrite random style" "Diqqat!" \
+  "$BIN" handwrite --text "Tasodifiy uslub." --out style-random.png --style lined --font-style random --seed 7
+check_output_contains "handwrite math grid (5mm)" "Diqqat!" \
+  "$BIN" handwrite --text "Katakli daftar: x + y = 5." --out note-mathgrid.png --style grid --pen black
+check_output_contains "handwrite clean white" "Diqqat!" \
+  "$BIN" handwrite --text "Printer uchun toza varoq." --out note-clean.png --style lined --clean-white
+# Language samples: Uzbek (Latin + Cyrillic), Russian, Kazakh, Arabic RTL,
+# Hindi, Korean, Japanese.
+check_output_contains "handwrite Uzbek Latin (o'/g')" "Diqqat!" \
+  "$BIN" handwrite --text "Assalomu alaykum! O‘zbek tili g‘alaba qozonadi." --out lang-uz-lat.png --font-style random --seed 1
+check_output_contains "handwrite Uzbek Cyrillic" "Diqqat!" \
+  "$BIN" handwrite --text "Ассалому алайкум! Ўзбек тили." --out lang-uz-cyr.png --font-style random --seed 2
+check_output_contains "handwrite Russian" "Diqqat!" \
+  "$BIN" handwrite --text "Привет, мир! Это тестовая запись." --out lang-ru.png --font-style 7
+check_output_contains "handwrite Kazakh" "Diqqat!" \
+  "$BIN" handwrite --text "Сәлем, әлем! Қазақ тілі: ә, ғ, қ, ң, ө, ұ, ү, һ, і." --out lang-kz.png --font-style 7
+check_output_contains "handwrite Arabic RTL" "Diqqat!" \
+  "$BIN" handwrite --text "السلام عليكم، هذا اختبار للخط العربي." --out lang-ar.png --font-style random --seed 3
+check_output_contains "handwrite Hindi" "Diqqat!" \
+  "$BIN" handwrite --text "नमस्ते दुनिया, यह हिंदी में एक परीक्षण है।" --out lang-hi.png --font-style 3
+check_output_contains "handwrite Korean" "Diqqat!" \
+  "$BIN" handwrite --text "안녕하세요, 이것은 한국어 테스트입니다." --out lang-ko.png --font-style 5
+check_output_contains "handwrite Japanese" "Diqqat!" \
+  "$BIN" handwrite --text "こんにちは、これは日本語のテストです。漢字も書けます。" --out lang-ja.png --font-style 9
+check "language/style PNGs are valid + non-empty" python3 -c "
+import glob
+for f in sorted(glob.glob('lang-*.png')) + ['style-random.png', 'note-mathgrid.png', 'note-clean.png']:
+    d = open(f, 'rb').read()
+    assert d[:8] == b'\x89PNG\r\n\x1a\n', f
+    assert len(d) > 5000, (f, len(d))
+print('all language/style PNGs valid')
+"
 # Font-sample fallback: 3 glyphs only -> note printed, render still works.
 mkdir -p sample
 python3 -c "

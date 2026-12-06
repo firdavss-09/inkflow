@@ -1,6 +1,6 @@
 [package]
 name = "inkflow"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "inkflow Rust core: mobile AI agent engine for students (hardware profiler, handwriting renderer, document studio, anti-hallucination agent loop)"
 license = "MIT"
@@ -21,6 +21,7 @@ ab_glyph = "0.2"
 lopdf = "0.35"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rustybuzz = "0.20"
 rand = "0.9"
 
 [dev-dependencies]

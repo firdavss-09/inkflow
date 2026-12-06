@@ -71,16 +71,26 @@ class _NotebookPainter extends CustomPainter {
       ..color = const Color(0xFF93C5FD).withValues(alpha: 0.55)
       ..strokeWidth = 1;
     const lineGap = 36.0;
+    const cellGap = 28.0;
+    // Math grid: 5x5 mm cells both ways; lined: one row per line.
+    final rowGap = style == NotebookStyle.grid ? cellGap : lineGap;
     if (style == NotebookStyle.lined || style == NotebookStyle.grid) {
-      for (var y = lineGap; y < size.height; y += lineGap) {
+      for (var y = rowGap; y < size.height; y += rowGap) {
         canvas.drawLine(Offset(0, y), Offset(size.width, y), linePaint);
       }
     }
     if (style == NotebookStyle.grid) {
-      const cellGap = 28.0;
       for (var x = cellGap; x < size.width; x += cellGap) {
         canvas.drawLine(Offset(x, 0), Offset(x, size.height), linePaint);
       }
+      // Red margin line on the right side (real math notebook).
+      canvas.drawLine(
+        Offset(size.width - 28, 0),
+        Offset(size.width - 28, size.height),
+        Paint()
+          ..color = const Color(0xFFFCA5A5).withValues(alpha: 0.7)
+          ..strokeWidth = 1,
+      );
     }
     // Left margin line for lined paper.
     if (style == NotebookStyle.lined) {

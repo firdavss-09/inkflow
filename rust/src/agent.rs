@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::docs;
-use crate::handwriting::{self, HandwriteOptions, NotebookStyle, Pen};
+use crate::handwriting::{self, HandwriteOptions, PaperType, Pen, StyleChoice};
 use crate::llama::{cloud_complete, CloudProvider, LlamaClient, GROUNDED_SYSTEM_PROMPT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -388,10 +388,12 @@ pub fn run_agent(opts: &AgentOptions) -> Result<AgentReport> {
                 let out = opts.out_dir.join("handwriting.png");
                 let hopts = HandwriteOptions {
                     text: working_text.clone(),
-                    style: NotebookStyle::Lined,
+                    paper: PaperType::Lined,
                     pen: Pen::Blue,
                     seed: 42,
                     font_sample: None,
+                    handwriting_style: StyleChoice::Style(1),
+                    clean_white: false,
                 };
                 match handwriting::render_to_file(&hopts, &out) {
                     Ok(()) => steps.push(StepResult {
