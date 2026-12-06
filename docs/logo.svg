@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80">
+  <!-- InkFlow logo: fountain-pen nib writing a digital wave line. -->
+  <!-- Flat, two colours only: ink blue #1D4ED8, slate #0F172A. No gradients. -->
+  <rect width="80" height="80" fill="#FFFFFF"/>
+  <!-- digital wave: the line being written -->
+  <path d="M6 62 Q11 56 16 62 T26 62 T36 62 T46 62 T56 62 T66 62 T76 62"
+        fill="none" stroke="#1D4ED8" stroke-width="3" stroke-linecap="round"/>
+  <!-- second wave: the next line on the page -->
+  <path d="M14 72 Q18 68 22 72 T30 72 T38 72 T46 72 T54 72 T62 72 T66 72"
+        fill="none" stroke="#1D4ED8" stroke-width="2" stroke-linecap="round"/>
+  <!-- pen nib: elongated, dome ~25% of height -->
+  <path d="M40 62 L52 28 A12 12 0 0 0 28 28 Z" fill="#0F172A"/>
+  <!-- breather hole + slit (paper cutouts) -->
+  <circle cx="40" cy="36" r="2.8" fill="#FFFFFF"/>
+  <line x1="40" y1="62" x2="40" y2="39" stroke="#FFFFFF" stroke-width="1.8"/>
+</svg>
