@@ -60,6 +60,13 @@ jobs:
       - name: Tests
         working-directory: flutter_app
         run: flutter test
+      - name: Install Android SDK components
+        # Flutter 3.50.2 needs compileSdk 36 + NDK 28.2.13676358; install
+        # them explicitly so the build never depends on what the runner
+        # image happens to preinstall. sdkmanager is a no-op when present.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "ndk;28.2.13676358"
       - name: Build APK
         working-directory: flutter_app
         run: flutter build apk --release
